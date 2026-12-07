@@ -64,6 +64,28 @@ def root_domain(host: str) -> str:
     return ".".join(labels[-2:])
 
 
+def clean_hostname(raw: str) -> str | None:
+    """Normalise a name from a passive source; None if it is not a hostname.
+
+    Strips a leading wildcard (``*.``) and the trailing dot. Certificate subjects
+    such as ``"AS207960 Test Intermediate - example.com"`` or e-mail SANs return None.
+    """
+    name = raw.strip().lower().rstrip(".").removeprefix("*.")
+    if not name or not _HOST_RE.match(name):
+        return None
+    return name
+
+
+def in_scope(name: str, domain: str) -> bool:
+    """True for ``domain`` itself or a subdomain of it, on a label boundary.
+
+    ``dev.example.com`` is in scope for ``example.com``; ``testexample.com`` is not.
+    """
+    name = name.lower().rstrip(".")
+    domain = domain.lower().rstrip(".")
+    return name == domain or name.endswith("." + domain)
+
+
 def parse_target(raw: str) -> Target:
     raw = raw.strip()
     if not raw:

@@ -212,3 +212,99 @@ def test_reports_render():
     md = to_markdown(ctx, findings)
     assert "| high | http |" in md
     assert "example.com" in md
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("dev.example.com", True),
+        ("example.com", True),
+        ("A.B.Example.COM.", True),
+        ("testexample.com", False),
+        ("m.testexample.com", False),
+        ("example.com.evil.net", False),
+        ("yahoo.com", False),
+    ],
+)
+def test_in_scope(name, expected):
+    from reconx.net import in_scope
+
+    assert in_scope(name, "example.com") is expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("*.dev.example.com", "dev.example.com"),
+        ("WWW.Example.com.", "www.example.com"),
+        ("as207960 test intermediate - example.com", None),
+        ("admin@example.com", None),
+        ("", None),
+    ],
+)
+def test_clean_hostname(raw, expected):
+    from reconx.net import clean_hostname
+
+    assert clean_hostname(raw) == expected
+
+
+def _mock_http(monkeypatch, handler):
+    """Route the passive modules' httpx clients through an in-process handler."""
+    import httpx
+
+    from reconx.modules import passive
+
+    real_client = httpx.AsyncClient
+
+    def factory(*args, **kwargs):
+        kwargs.pop("proxy", None)
+        return real_client(*args, transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(passive.httpx, "AsyncClient", factory)
+
+
+def test_crtsh_keeps_only_in_scope_hostnames(monkeypatch):
+    import httpx
+
+    from reconx.modules import passive
+
+    rows = [
+        {"name_value": "*.example.com\nwww.example.com"},
+        {"name_value": "dev.example.com"},
+        {"name_value": "m.testexample.com"},
+        {"name_value": "AS207960 Test Intermediate - example.com"},
+        {"name_value": "hostmaster@example.com"},
+    ]
+    _mock_http(monkeypatch, lambda request: httpx.Response(200, json=rows))
+    ctx = Context(cfg=Config(), target=parse_target("example.com"))
+
+    findings = asyncio.run(passive.CrtSh().run(ctx))
+
+    assert [f.target for f in findings] == ["dev.example.com", "example.com", "www.example.com"]
+
+
+def test_urlscan_queries_apex_and_drops_offsite_pages(monkeypatch):
+    import httpx
+
+    from reconx.modules import passive
+
+    seen_queries = []
+
+    def handler(request):
+        seen_queries.append(request.url.params["q"])
+        results = [
+            {"page": {"domain": "www.example.com", "url": "https://www.example.com/", "ip": "1.1.1.1"}},
+            {"page": {"domain": "ca.yahoo.com", "url": "https://ca.yahoo.com/", "ip": "2.2.2.2"}},
+            {"page": {"domain": "m.testexample.com", "url": "https://m.testexample.com/"}},
+            {"page": {"domain": "www.example.com", "url": "https://www.example.com/x"}},
+        ]
+        return httpx.Response(200, json={"results": results})
+
+    _mock_http(monkeypatch, handler)
+    ctx = Context(cfg=Config(), target=parse_target("example.com"))
+
+    findings = asyncio.run(passive.UrlScan().run(ctx))
+
+    assert seen_queries == ["page.apexDomain:example.com"]
+    assert [f.target for f in findings] == ["www.example.com"]
+    assert [h.name for h in ctx.hosts] == ["www.example.com"]

@@ -8,6 +8,7 @@ import httpx
 
 from reconx.context import Context
 from reconx.models import Finding, Severity
+from reconx.net import clean_hostname, in_scope
 from reconx.registry import Module, register
 
 
@@ -43,10 +44,11 @@ class CrtSh(Module):
         for row in rows:
             if not isinstance(row, dict):
                 continue
+            # name_value holds SANs, but also certificate subjects and e-mail addresses
             for entry in str(row.get("name_value") or "").splitlines():
-                entry = entry.strip().lower().lstrip("*.").rstrip(".")
-                if entry.endswith(ctx.domain) and "@" not in entry:
-                    names.add(entry)
+                name = clean_hostname(entry)
+                if name and in_scope(name, ctx.domain):
+                    names.add(name)
 
         out: list[Finding] = []
         for name in sorted(names):
@@ -68,7 +70,9 @@ class UrlScan(Module):
     async def run(self, ctx: Context) -> list[Finding]:
         if ctx.domain_is_ip:
             return []
-        params = {"q": f"domain:{ctx.domain}", "size": "100"}
+        # `domain:` matches every scan that merely *contacted* the domain (any page that
+        # loads or links to it); page.apexDomain keeps scans of the domain and its subdomains
+        params = {"q": f"page.apexDomain:{ctx.domain}", "size": "100"}
         headers = {"User-Agent": ctx.cfg.user_agent}
         if ctx.cfg.urlscan_key:
             headers["API-Key"] = ctx.cfg.urlscan_key
@@ -91,8 +95,10 @@ class UrlScan(Module):
         seen: set[str] = set()
         for item in results:
             page = item.get("page") or {}
-            host = (page.get("domain") or "").lower()
-            if not host or host in seen:
+            # the query should already be scoped; filter again so a loose match
+            # never adds an unrelated site to the host list
+            host = clean_hostname(str(page.get("domain") or ""))
+            if not host or host in seen or not in_scope(host, ctx.domain):
                 continue
             seen.add(host)
             if ctx.add_host(host, "urlscan") is None:
