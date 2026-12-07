@@ -26,7 +26,8 @@ class Context:
 
     @property
     def domain(self) -> str:
-        return self.target.root_domain
+        # an IP has no registrable domain, so report and filename use the literal
+        return self.target.host if self.target.is_ip else self.target.root_domain
 
     @property
     def domain_is_ip(self) -> bool:
@@ -46,6 +47,12 @@ class Context:
 
     def add_finding(self, finding: Finding) -> None:
         self.findings.append(finding)
+
+    def port_for(self, name: str) -> int | None:
+        """Explicit port the user gave, but only for the target host itself."""
+        if name.lower().rstrip(".") == self.target.host.lower().rstrip("."):
+            return self.target.port
+        return None
 
     def host_names(self, limit: int | None = None) -> list[str]:
         cap = limit if limit is not None else self.cfg.max_hosts

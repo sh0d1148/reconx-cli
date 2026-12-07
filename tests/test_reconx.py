@@ -40,6 +40,51 @@ def test_base_url_defaults_to_https():
     assert parse_target("example.com:80").base_url == "https://example.com:80"
 
 
+def test_explicit_port_survives_in_urls():
+    target = parse_target("example.com:8443")
+    assert target.url_for("https") == "https://example.com:8443"
+    assert target.url_for("http") == "http://example.com:8443"
+
+
+@pytest.mark.parametrize(
+    "raw,host,port",
+    [
+        ("[::1]", "::1", None),
+        ("[::1]:8443", "::1", 8443),
+        ("http://[2001:db8::1]:8080/x", "2001:db8::1", 8080),
+        ("[2001:db8::1]/path", "2001:db8::1", None),
+    ],
+)
+def test_ipv6_targets(raw, host, port):
+    target = parse_target(raw)
+    assert target.host == host
+    assert target.port == port
+    assert target.is_ip
+    assert target.url_for("https").startswith("https://[")
+
+
+@pytest.mark.parametrize("raw", ["[::1", "[::1]junk", "[::1]:abc"])
+def test_ipv6_targets_reject(raw):
+    with pytest.raises(TargetError):
+        parse_target(raw)
+
+
+def test_host_url_brackets_ipv6_and_keeps_port():
+    from reconx.net import host_url
+
+    assert host_url("example.com") == "https://example.com"
+    assert host_url("example.com", "http", 80) == "http://example.com"
+    assert host_url("example.com", "http", 8080) == "http://example.com:8080"
+    assert host_url("::1", "https", 8443) == "https://[::1]:8443"
+
+
+def test_port_for_applies_only_to_the_target_host():
+    ctx = Context(cfg=Config(), target=parse_target("example.com:8443"))
+    assert ctx.port_for("example.com") == 8443
+    assert ctx.port_for("EXAMPLE.com.") == 8443
+    assert ctx.port_for("sub.example.com") is None
+
+
 @pytest.mark.parametrize(
     "host,expected",
     [
@@ -99,7 +144,9 @@ def test_wildcard_runs_before_subdomains_in_every_profile(profile):
 def test_explicit_module_list_is_reordered():
     from reconx.cli import _resolve_modules
 
-    assert _resolve_modules("default", "subdomains,wildcard,tls") == ["wildcard", "subdomains", "tls"]
+    assert _resolve_modules("default", "subdomains,wildcard,tls") == [
+        "wildcard", "subdomains", "tls",
+    ]
     assert _resolve_modules("default", "tls,dns") == ["tls", "dns"]
 
 
@@ -180,6 +227,106 @@ def test_bruteforce_keeps_hits_when_no_wildcard(monkeypatch):
     assert findings[0].severity is Severity.LOW
 
 
+def test_report_filename_is_filesystem_safe(tmp_path):
+    from reconx.report import write_reports
+
+    ctx = Context(cfg=Config(), target=parse_target("[2001:db8::1]"))
+    paths = write_reports(ctx, [], tmp_path, "20240101-000000", as_json=True, as_md=False)
+    assert paths[0].exists()
+    assert ":" not in paths[0].name
+
+
+@pytest.mark.parametrize(
+    "raw", ["example.com:0", "example.com:70000", "https://example.com:99999"]
+)
+def test_port_range_is_validated(raw):
+    with pytest.raises(TargetError):
+        parse_target(raw)
+
+
+def test_domain_falls_back_to_the_ip_literal():
+    ctx = Context(cfg=Config(), target=parse_target("[2001:db8::1]"))
+    assert ctx.domain == "2001:db8::1"
+    assert Context(cfg=Config(), target=parse_target("a.b.example.com")).domain == "example.com"
+
+
+def test_port_scan_probes_the_explicit_port_only_on_the_target(monkeypatch):
+    import reconx.modules.ports as portsmod
+
+    probed: list[tuple[str, int]] = []
+
+    async def fake_probe(host, port, _timeout):
+        probed.append((host, port))
+        return False
+
+    monkeypatch.setattr(portsmod, "tcp_probe", fake_probe)
+    ctx = Context(cfg=Config(), target=parse_target("example.com:9999"))
+    ctx.add_host("example.com", "target")  # the engine always seeds the target host
+    ctx.add_host("sub.example.com", "test")
+
+    asyncio.run(portsmod.PortScan().run(ctx))
+
+    assert ("example.com", 9999) in probed
+    assert ("sub.example.com", 9999) not in probed
+    # the target is not scanned twice for the same port
+    assert probed.count(("example.com", 9999)) == 1
+
+
+def test_markdown_cell_escapes_pipes_and_newlines():
+    from reconx.report import _cell
+
+    assert _cell("a | b\nc") == "a \\| b c"
+
+
+def test_html_soft_404_is_not_an_exposure():
+    import httpx
+
+    from reconx.modules.http import _is_html
+
+    html = httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html>x</html>")
+    plain = httpx.Response(200, content=b"ref: refs/heads/main\n")
+    sniffed = httpx.Response(200, content=b"<!DOCTYPE html><p>nope")
+    assert _is_html(html) is True
+    assert _is_html(sniffed) is True
+    assert _is_html(plain) is False
+
+
+def test_axfr_returns_absolute_node_names(monkeypatch):
+    """Zone nodes are relative to the origin; hosts must come out fully qualified."""
+    import dns.query
+    import dns.zone
+
+    import reconx.modules.dns as dnsmod
+
+    zone = dns.zone.from_text(
+        "$ORIGIN example.com.\n@ 3600 IN SOA ns.example.com. root.example.com. 1 2 3 4 5\n"
+        "@ 3600 IN NS ns.example.com.\nwww 3600 IN A 192.0.2.1\nmail 3600 IN A 192.0.2.2\n",
+        origin="example.com.",
+    )
+    monkeypatch.setattr(dns.query, "xfr", lambda *a, **k: [])
+    monkeypatch.setattr(dns.zone, "from_xfr", lambda *a, **k: zone)
+
+    names = dnsmod.ZoneTransfer._try_axfr("example.com", "192.0.2.53", 1.0)
+    assert names is not None
+    assert "www.example.com" in names
+    assert "mail.example.com" in names
+    assert "www" not in names
+
+
+def test_reports_render():
+    ctx = Context(cfg=Config(), target=parse_target("example.com"))
+    ctx.add_host("example.com", "target")
+    findings = [
+        Finding(module="http", target="https://example.com", kind="http.exposed.git",
+                severity=Severity.HIGH, data={"status": 200}, note="exposed")
+    ]
+    payload = to_json(ctx, findings)
+    assert payload["findings"][0]["severity"] == "high"
+    md = to_markdown(ctx, findings)
+    assert "| high | http |" in md
+    assert "example.com" in md
+
+
 def test_wildcard_probe_labels_are_random(monkeypatch):
     import reconx.modules.dns as dnsmod
 
@@ -198,20 +345,6 @@ def test_wildcard_probe_labels_are_random(monkeypatch):
     assert len(seen) == 2 * dnsmod.WILDCARD_PROBES
     assert len(set(seen)) == len(seen)  # no label repeats, within or across runs
     assert all(n.startswith("reconx-wildcard-") and n.endswith(".example.com") for n in seen)
-
-
-def test_reports_render():
-    ctx = Context(cfg=Config(), target=parse_target("example.com"))
-    ctx.add_host("example.com", "target")
-    findings = [
-        Finding(module="http", target="https://example.com", kind="http.exposed.git",
-                severity=Severity.HIGH, data={"status": 200}, note="exposed")
-    ]
-    payload = to_json(ctx, findings)
-    assert payload["findings"][0]["severity"] == "high"
-    md = to_markdown(ctx, findings)
-    assert "| high | http |" in md
-    assert "example.com" in md
 
 
 @pytest.mark.parametrize(

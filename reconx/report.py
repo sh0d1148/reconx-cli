@@ -38,8 +38,12 @@ def render_console(console: Console, ctx: Context, findings: list[Finding]) -> N
     for finding in sorted_findings(findings):
         style = SEVERITY_STYLE[finding.severity]
         detail = _detail(finding)
-        table.add_row(f"[{style}]{finding.severity.value}[/{style}]", finding.module,
-                      finding.target, detail)
+        table.add_row(
+            f"[{style}]{finding.severity.value}[/{style}]",
+            finding.module,
+            finding.target,
+            detail,
+        )
     console.print(table)
 
     counts: dict[str, int] = {}
@@ -61,6 +65,11 @@ def _detail(finding: Finding) -> str:
         else:
             parts.append(f"{key}: {value}")
     return " | ".join(parts)[:400]
+
+
+def _cell(text: str) -> str:
+    """Make a detail string safe for a single Markdown table cell."""
+    return " ".join(text.split()).replace("|", "\\|")
 
 
 def to_json(ctx: Context, findings: list[Finding]) -> dict:
@@ -85,8 +94,10 @@ def to_markdown(ctx: Context, findings: list[Finding]) -> str:
         "|---|---|---|---|",
     ]
     for finding in sorted_findings(findings):
-        detail = _detail(finding).replace("|", "\\|")
-        lines.append(f"| {finding.severity.value} | {finding.module} | {finding.target} | {detail} |")
+        detail = _cell(_detail(finding))
+        lines.append(
+            f"| {finding.severity.value} | {finding.module} | {finding.target} | {detail} |"
+        )
     lines.append("")
     if ctx.hosts:
         lines.append("## Hosts")
@@ -96,11 +107,17 @@ def to_markdown(ctx: Context, findings: list[Finding]) -> str:
     return "\n".join(lines)
 
 
+def _safe(name: str) -> str:
+    """Filesystem-safe slug: IPv6 colons and stray dots would break the filename."""
+    slug = "".join(c if c.isalnum() or c in "-_." else "_" for c in name).strip("._")
+    return slug.replace(".", "_") or "target"
+
+
 def write_reports(ctx: Context, findings: list[Finding], out_dir: Path, stamp: str,
                   *, as_json: bool = True, as_md: bool = True) -> list[Path]:
     """Write the requested report formats and return the paths."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    base = out_dir / f"reconx-{ctx.domain.replace('.', '_')}-{stamp}"
+    base = out_dir / f"reconx-{_safe(ctx.domain)}-{stamp}"
     written: list[Path] = []
     if as_json:
         json_path = base.with_suffix(".json")

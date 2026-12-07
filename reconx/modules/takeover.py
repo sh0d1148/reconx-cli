@@ -8,7 +8,7 @@ import httpx
 
 from reconx.context import Context
 from reconx.models import Finding, Severity
-from reconx.net import http_client, resolve_record
+from reconx.net import host_url, http_client, resolve_record
 from reconx.registry import Module, register
 
 # (cname suffix, service, body marker)
@@ -65,11 +65,12 @@ class Takeover(Module):
                 if not cnames:
                     return
                 for cname in cnames:
-                    low = cname.lower()
+                    low = cname.lower().rstrip(".")
                     for suffix, service, marker in FINGERPRINTS:
-                        if not low.endswith(suffix):
+                        # boundary match: "evilgithub.io" must not match "github.io"
+                        if low != suffix and not low.endswith(f".{suffix}"):
                             continue
-                        body = await self._fetch(client, host)
+                        body = await self._fetch(client, host, ctx.port_for(host))
                         if marker and marker not in body.lower():
                             continue
                         out.append(
@@ -88,9 +89,13 @@ class Takeover(Module):
         return out
 
     @staticmethod
-    async def _fetch(client: httpx.AsyncClient, host: str) -> str:
-        try:
-            resp = await client.get(f"http://{host}")
-        except httpx.HTTPError:
-            return ""
-        return resp.text[:4000] if resp.content else ""
+    async def _fetch(client: httpx.AsyncClient, host: str, port: int | None = None) -> str:
+        """Body of the unclaimed-resource page; https first, http as fallback."""
+        for scheme in ("https", "http"):
+            try:
+                resp = await client.get(host_url(host, scheme, port))
+            except httpx.HTTPError:
+                continue
+            if resp.content:
+                return resp.text[:4000]
+        return ""

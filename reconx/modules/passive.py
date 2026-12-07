@@ -39,6 +39,12 @@ class CrtSh(Module):
             rows = resp.json()
         except json.JSONDecodeError:
             return []
+        if not isinstance(rows, list):
+            # crt.sh returns an object with a message on rate limit / bad query
+            return [
+                Finding(module=self.name, target=ctx.domain, kind="crtsh.error",
+                        severity=Severity.INFO, note="unexpected crt.sh payload")
+            ]
 
         names: set[str] = set()
         for row in rows:
@@ -88,12 +94,16 @@ class UrlScan(Module):
                             severity=Severity.INFO, note=f"HTTP {resp.status_code}")]
         try:
             results = resp.json().get("results", [])
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, AttributeError):
+            return []
+        if not isinstance(results, list):
             return []
 
         out: list[Finding] = []
         seen: set[str] = set()
         for item in results:
+            if not isinstance(item, dict):
+                continue
             page = item.get("page") or {}
             # the query should already be scoped; filter again so a loose match
             # never adds an unrelated site to the host list
@@ -132,11 +142,16 @@ class Shodan(Module):
             return [Finding(module=self.name, target=ctx.domain, kind="shodan.error",
                             severity=Severity.INFO, note=str(exc))]
         if resp.status_code != 200:
-            return [Finding(module=self.name, target=ctx.domain, kind="shodan.error",
-                            severity=Severity.INFO, note=f"HTTP {resp.status_code} {resp.text[:120]}")]
+            return [
+                Finding(module=self.name, target=ctx.domain, kind="shodan.error",
+                        severity=Severity.INFO,
+                        note=f"HTTP {resp.status_code} {resp.text[:120]}")
+            ]
         try:
             matches = resp.json().get("matches", [])
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, AttributeError):
+            return []
+        if not isinstance(matches, list):
             return []
 
         out: list[Finding] = []
@@ -178,12 +193,17 @@ class GithubDork(Module):
             return [Finding(module=self.name, target=ctx.domain, kind="github.error",
                             severity=Severity.INFO, note=str(exc))]
         if resp.status_code != 200:
-            note = "GITHUB_TOKEN recommended" if resp.status_code == 401 else f"HTTP {resp.status_code}"
+            if resp.status_code in (401, 403):
+                note = "GITHUB_TOKEN recommended (code search needs auth)"
+            else:
+                note = f"HTTP {resp.status_code}"
             return [Finding(module=self.name, target=ctx.domain, kind="github.error",
                             severity=Severity.INFO, note=note)]
         try:
             items = resp.json().get("items", [])
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, AttributeError):
+            return []
+        if not isinstance(items, list):
             return []
 
         out: list[Finding] = []

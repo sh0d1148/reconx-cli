@@ -30,7 +30,8 @@ err_console = Console(stderr=True)
 # order matters: wildcard runs before subdomains so brute force hits can be filtered,
 # and the cheap passive/HTTP work runs before the connect scan
 PASSIVE = ["dns", "rdap", "crtsh", "urlscan", "github"]
-ACTIVE = ["wildcard", "subdomains", "tls", "http", "takeover", "ports", "shodan"]
+# axfr sits with the active work: it needs the nameservers from `dns` but sends queries
+ACTIVE = ["wildcard", "subdomains", "axfr", "tls", "http", "takeover", "ports", "shodan"]
 DEFAULT = PASSIVE + ["wildcard", "subdomains", "tls", "http", "takeover"]
 
 
@@ -68,7 +69,8 @@ def _order(names: list[str]) -> list[str]:
 def _resolve_modules(profile: str, explicit: Optional[str]) -> list[str]:
     if explicit:
         names = [n.strip() for n in explicit.split(",") if n.strip()]
-        return _order(names)
+        if names:
+            return _order(names)
     if profile == "passive":
         return _order(PASSIVE)
     if profile == "active":
@@ -81,23 +83,27 @@ def _resolve_modules(profile: str, explicit: Optional[str]) -> list[str]:
 
 @app.command("scan")
 def scan(
-    target: str = typer.Argument(..., help="Domain, IP, host:port or URL."),
+    target: str = typer.Argument(..., help="Domain, IP, host:port, [ipv6]:port or URL."),
     modules: Optional[str] = typer.Option(None, "--modules", "-m",
                                           help="Comma separated module list."),
     profile: str = typer.Option("default", "--profile", "-p",
                                 help="default | passive | active | full"),
-    timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
+    timeout: Optional[float] = typer.Option(None, "--timeout",
+                                            help="Per-request timeout in seconds."),
     concurrency: Optional[int] = typer.Option(None, "--concurrency", "-c", help="Parallel tasks."),
     max_hosts: Optional[int] = typer.Option(None, "--max-hosts", help="Cap on processed hosts."),
     proxy: Optional[str] = typer.Option(None, "--proxy", help="HTTP(S) proxy URL."),
-    resolvers: Optional[str] = typer.Option(None, "--resolvers", help="Comma separated DNS resolvers."),
+    resolvers: Optional[str] = typer.Option(None, "--resolvers",
+                                            help="Comma separated DNS resolvers."),
     json_out: bool = typer.Option(False, "--json", help="Write a JSON report."),
     md_out: bool = typer.Option(False, "--md", help="Write a Markdown report."),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Only print the final table."),
 ) -> None:
     """Run modules against TARGET."""
     if profile not in PROFILES:
-        err_console.print(f"[red]unknown profile {profile!r}[/red], pick one of: {', '.join(PROFILES)}")
+        err_console.print(
+            f"[red]unknown profile {profile!r}[/red], pick one of: {', '.join(PROFILES)}"
+        )
         raise typer.Exit(2)
     names = _resolve_modules(profile, modules)
     try:
@@ -116,7 +122,8 @@ def scan(
 
     if not quiet:
         console.print(Panel.fit(
-            f"[bold]target[/bold] {target}\n[bold]modules[/bold] {', '.join(m.name for m in selected)}",
+            f"[bold]target[/bold] {target}\n"
+            f"[bold]modules[/bold] {', '.join(m.name for m in selected)}",
             title="reconx", border_style="cyan"))
 
     try:

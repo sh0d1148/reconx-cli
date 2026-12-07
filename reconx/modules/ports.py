@@ -37,7 +37,12 @@ RISKY = {
 
 def load_signatures() -> list[tuple[str, str]]:
     try:
-        text = resources.files("reconx").joinpath("wordlists").joinpath("services.txt").read_text()
+        text = (
+            resources.files("reconx")
+            .joinpath("wordlists")
+            .joinpath("services.txt")
+            .read_text()
+        )
     except (FileNotFoundError, ModuleNotFoundError):
         return []
     sigs = []
@@ -70,6 +75,13 @@ class PortScan(Module):
         sem = ctx.semaphore(2.0)
         out: list[Finding] = []
 
+        def ports_for(host: str) -> list[int]:
+            """An explicitly requested port is always probed, but only on the target host."""
+            extra = ctx.port_for(host)
+            if extra and extra not in ports:
+                return [extra, *ports]
+            return ports
+
         async def scan(host: str, port: int) -> None:
             async with sem:
                 open_ = await tcp_probe(host, port, ctx.cfg.timeout)
@@ -99,5 +111,5 @@ class PortScan(Module):
         hosts = ctx.host_names()[:PORT_HOST_CAP]
         if not hosts:
             return out
-        await asyncio.gather(*(scan(h, p) for h in hosts for p in ports))
+        await asyncio.gather(*(scan(h, p) for h in hosts for p in ports_for(h)))
         return out

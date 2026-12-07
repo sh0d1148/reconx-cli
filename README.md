@@ -16,7 +16,7 @@ It is a plain CLI, not a scanner platform: no daemon, no database, no web UI.
 | `crtsh` | passive | subdomains from certificate transparency logs |
 | `urlscan` | passive | hosts and URLs previously seen by urlscan.io |
 | `github` | passive | code search hits mentioning the domain |
-| `shodan` | passive | exposed services (needs `SHODAN_API_KEY`) |
+| `shodan` | passive | exposed services (needs `SHODAN_API_KEY`; not in the `default` profile) |
 | `subdomains` | active | DNS brute force from a bundled wordlist |
 | `wildcard` | active | wildcard DNS detection so brute force hits stay honest |
 | `axfr` | active | zone transfer attempt against every nameserver |
@@ -80,6 +80,11 @@ reconx modules
 | `--json` / `--md` | write reports to `RECONX_OUTPUT_DIR` |
 | `-q, --quiet` | only print the final table |
 
+Targets may be domains, IPv4 or bracketed IPv6 literals (`[2001:db8::1]`), optionally with a
+port (`example.com:8443`, `[2001:db8::1]:8443`). An explicit port is kept in the URLs the
+`http`, `tls` and `takeover` modules build, and the `ports` module always probes it on the
+target host even when it is outside the default list. Ports outside 1-65535 are rejected.
+
 Exit codes: `0` success, `2` bad target or unknown module.
 
 ## Configuration
@@ -97,6 +102,9 @@ Findings carry a severity:
 - `medium` - zone transfer allowed, expired certificate, unauthenticated database, directory listing
 - `low` - missing security headers, legacy TLS, exposed databases, discovered subdomains
 - `info` - inventory: DNS records, registration data, banners
+
+An exposed-file hit (`/.git/HEAD`, `/.env`) only counts when the response is *not* HTML, so a
+soft-404 page served with status 200 does not produce a false `high`.
 
 ### Wildcard filtering
 
@@ -132,8 +140,9 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The tests cover target parsing, the wordlist/signature loaders and report rendering; they do
-not touch the network.
+The tests cover target parsing (including IPv6, port range validation and explicit port
+propagation), the wildcard filter, zone-transfer name derelativization, the HTML soft-404 check,
+the wordlist/signature loaders and report rendering; they do not touch the network.
 
 ## Layout
 

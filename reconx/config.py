@@ -100,7 +100,7 @@ class Config:
             urlscan_key=self.urlscan_key,
         )
         if timeout is not None:
-            clone.timeout = timeout
+            clone.timeout = max(0.5, timeout)
         if concurrency is not None:
             clone.concurrency = max(1, concurrency)
         if max_hosts is not None:

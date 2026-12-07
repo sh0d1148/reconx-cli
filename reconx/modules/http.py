@@ -9,7 +9,7 @@ import httpx
 
 from reconx.context import Context
 from reconx.models import Finding, Severity
-from reconx.net import http_client
+from reconx.net import host_url, http_client
 from reconx.registry import Module, register
 
 SECURITY_HEADERS = {
@@ -24,7 +24,9 @@ SECURITY_HEADERS = {
 TECH_HEADERS = ("server", "x-powered-by", "x-generator", "x-aspnet-version", "via", "x-cache")
 
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
-GENERATOR_RE = re.compile(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']+)', re.IGNORECASE)
+GENERATOR_RE = re.compile(
+    r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']+)', re.IGNORECASE
+)
 
 
 @register
@@ -45,10 +47,12 @@ class HttpFingerprint(Module):
             await asyncio.gather(*(probe(h) for h in ctx.host_names()))
         return out
 
-    async def _probe(self, ctx: Context, client: httpx.AsyncClient, host: str, out: list[Finding]) -> None:
+    async def _probe(
+        self, ctx: Context, client: httpx.AsyncClient, host: str, out: list[Finding]
+    ) -> None:
         # https first; fall back to plain http only when the TLS attempt fails
         for scheme in ("https", "http"):
-            url = f"{scheme}://{host}"
+            url = host_url(host, scheme, ctx.port_for(host))
             try:
                 resp = await client.get(url)
             except httpx.HTTPError:
@@ -109,19 +113,33 @@ class HttpFingerprint(Module):
                             severity=Severity.MEDIUM)
                 )
             # exposed common files
-            for path, label in (("/.git/HEAD", "git"), ("/.env", "dotenv"), ("/robots.txt", "robots")):
+            for path, label in (
+                ("/.git/HEAD", "git"),
+                ("/.env", "dotenv"),
+                ("/robots.txt", "robots"),
+            ):
                 try:
                     sub = await client.get(f"{url}{path}")
                 except httpx.HTTPError:
                     continue
-                if sub.status_code == 200 and "text/html" not in sub.headers.get("content-type", ""):
-                    out.append(
-                        Finding(
-                            module=self.name,
-                            target=f"{url}{path}",
-                            kind=f"http.exposed.{label}",
-                            severity=Severity.HIGH if label in ("git", "dotenv") else Severity.INFO,
-                            data={"status": sub.status_code, "size": len(sub.content or b"")},
-                        )
+                if sub.status_code != 200 or _is_html(sub):
+                    continue
+                out.append(
+                    Finding(
+                        module=self.name,
+                        target=f"{url}{path}",
+                        kind=f"http.exposed.{label}",
+                        severity=Severity.HIGH if label in ("git", "dotenv") else Severity.INFO,
+                        data={"status": sub.status_code, "size": len(sub.content or b"")},
                     )
+                )
             return  # one working scheme per host is enough
+
+
+def _is_html(resp: httpx.Response) -> bool:
+    """Soft-404 pages are served as HTML with status 200, so they are not exposures."""
+    ctype = resp.headers.get("content-type", "").lower()
+    if "html" in ctype:
+        return True
+    body = (resp.text[:400] if resp.content else "").lstrip().lower()
+    return body.startswith("<!doctype html") or body.startswith("<html")

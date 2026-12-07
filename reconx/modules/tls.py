@@ -27,8 +27,9 @@ class TlsInfo(Module):
         results: list[Finding] = []
 
         async def inspect(host: str) -> None:
+            port = ctx.port_for(host)
             async with sem:
-                info = await asyncio.to_thread(self._fetch, host, ctx.cfg.timeout)
+                info = await asyncio.to_thread(self._fetch, host, ctx.cfg.timeout, port)
             if info is None:
                 return
             results.append(
@@ -64,7 +65,7 @@ class TlsInfo(Module):
         return results
 
     @staticmethod
-    def _fetch(host: str, timeout: float) -> dict | None:
+    def _fetch(host: str, timeout: float, port: int | None = None) -> dict | None:
         ctx_ssl = ssl.create_default_context()
         ctx_ssl.check_hostname = False
         ctx_ssl.verify_mode = ssl.CERT_NONE
@@ -74,7 +75,7 @@ class TlsInfo(Module):
         except (AttributeError, ValueError):  # pragma: no cover
             pass
         try:
-            with socket.create_connection((host, 443), timeout=timeout) as raw:
+            with socket.create_connection((host, port or 443), timeout=timeout) as raw:
                 with ctx_ssl.wrap_socket(raw, server_hostname=host) as tls:
                     der = tls.getpeercert(binary_form=True)
                     protocol = tls.version()
@@ -90,16 +91,25 @@ class TlsInfo(Module):
         sans: list[str] = []
         try:
             ext = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
-            sans = [str(name.value).lstrip("*.") for name in ext.value][:50]
+            sans = [str(name.value).removeprefix("*.") for name in ext.value][:50]
         except x509.ExtensionNotFound:
             pass
 
-        not_after = cert.not_valid_after_utc if hasattr(cert, "not_valid_after_utc") else cert.not_valid_after.replace(tzinfo=timezone.utc)
+        not_after = (
+            cert.not_valid_after_utc
+            if hasattr(cert, "not_valid_after_utc")
+            else cert.not_valid_after.replace(tzinfo=timezone.utc)
+        )
         days_left = (not_after - datetime.now(timezone.utc)).days
+        not_before = (
+            cert.not_valid_before_utc
+            if hasattr(cert, "not_valid_before_utc")
+            else cert.not_valid_before.replace(tzinfo=timezone.utc)
+        )
         return {
             "subject": cert.subject.rfc4514_string(),
             "issuer": cert.issuer.rfc4514_string(),
-            "not_before": cert.not_valid_before_utc.isoformat() if hasattr(cert, "not_valid_before_utc") else cert.not_valid_before.isoformat(),
+            "not_before": not_before.isoformat(),
             "not_after": not_after.isoformat(),
             "days_left": days_left,
             "sans": sorted(set(sans)),

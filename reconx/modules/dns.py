@@ -120,10 +120,9 @@ class ZoneTransfer(Module):
             ips = await resolve_a(ctx.resolver, ns)
             if not ips:
                 continue
-            zone = await asyncio.to_thread(self._try_axfr, ctx.domain, ips[0], ctx.cfg.timeout)
-            if not zone:
+            names = await asyncio.to_thread(self._try_axfr, ctx.domain, ips[0], ctx.cfg.timeout)
+            if not names:
                 continue
-            names = sorted(zone)
             out.append(
                 Finding(
                     module=self.name,
@@ -140,11 +139,21 @@ class ZoneTransfer(Module):
 
     @staticmethod
     def _try_axfr(domain: str, nameserver: str, timeout: float) -> list[str] | None:
+        """Return absolute owner names, or None when the transfer is refused.
+
+        Zone node names are relative to the origin, so they are derelativized here -
+        otherwise every host would be stored as a bare label like ``www``.
+        """
         try:
             zone = dns.zone.from_xfr(dns.query.xfr(nameserver, domain, timeout=timeout))
         except (dns.exception.DNSException, OSError):
             return None
-        return [str(name) for name in zone.nodes.keys()]
+        names = []
+        for node in zone.nodes.keys():
+            absolute = node.derelativize(zone.origin).to_text().rstrip(".")
+            if absolute:
+                names.append(absolute)
+        return sorted(names)
 
 
 @register

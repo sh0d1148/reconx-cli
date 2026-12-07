@@ -43,6 +43,8 @@ class Rdap(Module):
             payload = resp.json()
         except ValueError:
             return []
+        if not isinstance(payload, dict):
+            return []
 
         out: list[Finding] = []
         statuses = [str(s) for s in payload.get("status") or []]
@@ -58,6 +60,8 @@ class Rdap(Module):
         ]
         registrar = ""
         for entity in payload.get("entities") or []:
+            if not isinstance(entity, dict):
+                continue
             if "registrar" not in (entity.get("roles") or []):
                 continue
             vcard = entity.get("vcardArray") or [None, []]
@@ -86,7 +90,8 @@ class Rdap(Module):
             )
         )
         for ns in nameservers:
-            ctx.add_host(ns, "rdap-ns")
+            if ns:
+                ctx.add_host(ns, "rdap-ns")
 
         risky = {"client transfer prohibited", "client hold", "pending delete", "redemption period"}
         hits = sorted(risky.intersection({s.lower() for s in statuses}))
@@ -96,7 +101,11 @@ class Rdap(Module):
                     module=self.name,
                     target=ctx.domain,
                     kind="domain.status",
-                    severity=Severity.MEDIUM if "pending delete" in hits or "redemption period" in hits else Severity.LOW,
+                    severity=(
+                        Severity.MEDIUM
+                        if {"pending delete", "redemption period"} & set(hits)
+                        else Severity.LOW
+                    ),
                     data={"status": hits},
                 )
             )
